@@ -2,6 +2,10 @@
 
 > 版本口径：patch 修 bug/补测试｜minor 新增用户可见功能｜major 破坏性变更。安装：`dsh plugin --profile web add github:TYEclipse/dsh-netdoctor`
 
+## [0.6.0] — 2026-12-05
+### Minor · R120
+- [自主进化] R120 新增 tls_chain（证书链逐层核验：逐层签发/验签、根是否受信、主机名匹配、分级 findings）
+
 ## [0.5.0] — 2026-11-15
 ### Minor · R100
 - [自主进化] R100 新增 email_dns（MX/null MX、SPF 查询预算、DMARC 标签、DKIM 选择器）

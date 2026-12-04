@@ -1,0 +1,7 @@
+[v3_leaf]
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:chain.test.local,IP:127.0.0.1
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid:always

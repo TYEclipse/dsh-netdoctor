@@ -1,13 +1,14 @@
 /**
  * dsh-netdoctor — network diagnostics toolbox for DeepSeek Harness.
  *
- * Ten read-only probes, zero runtime dependencies (node built-ins only):
+ * Eleven read-only probes, zero runtime dependencies (node built-ins only):
  *   dns_lookup      — DNS records (A/AAAA/CNAME/MX/TXT/NS/SOA/SRV/PTR/CAA), optional custom nameserver
  *   dns_propagation — one record across several public resolvers, with agreement/difference reporting
  *   email_dns       — mail readiness: MX / null MX, SPF lookup budget, DMARC tags, DKIM selectors
  *   ping_host       — ICMP ping via the system ping utility, parsed summary
  *   check_port      — TCP connect probe: open / closed / filtered
  *   check_tls       — TLS handshake + leaf certificate identity, validity, days to expiry
+ *   tls_chain       — every certificate the server presents: link signatures, root trust, hostname, findings
  *   check_http      — HTTP(S) request with redirect chain and per-phase timing (dns/connect/tls/ttfb/total)
  *   trace_route     — traceroute via the system traceroute/tracert utility
  *   my_ip           — public IP address with optional geo info (ip-api.com, keyless)

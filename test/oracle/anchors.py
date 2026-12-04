@@ -20,6 +20,9 @@ assertions:
                               fixture shapes (2-hop redirect chain, 100000-byte body,
                               1024-byte read limit, 500-char header) and RFC 3986
                               redirect resolution (urljoin as the ruler)
+  test/chain.test.ts        — tls_chain walk bounds (10 depths / 30-day window) and the
+                              number of certificates in each served fixture chain
+  test/tools.test.ts        — the tls_chain render fixture (leaf at depth 0, 365 days)
 
 Every number is derived here from primitives — protocol constants, datetime
 arithmetic, an independent traceroute-line regex, an independent propagation
@@ -103,6 +106,17 @@ ANCHORS = {
     "http.render_total_ms": 30,
     "http.render_body_bytes": 512,
     "http.render_cookie_count": 1,
+    # tls_chain — walk bounds published by src/chain.ts (read back, not copied)
+    "chain.max_depth": 10,
+    "chain.expiring_soon_days": 30,
+    # tls_chain — fixture shapes (counted out of the PEM files the tests serve)
+    "chain.hops_leaf_and_intermediate": 2,
+    "chain.hops_leaf_intermediate_root": 3,
+    "chain.hops_leaf_only": 1,
+    # tls_chain — rendered fixture in test/tools.test.ts (leaf index + the whole
+    # days between its two validity dates)
+    "chain.render_leaf_depth": 0,
+    "chain.render_days_remaining": 365,
 }
 
 TRACE_LINE = " 3  router.example.com (10.0.0.1)  12.345 ms"
@@ -731,6 +745,67 @@ def email_invariants() -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# tls_chain (R120): walk bounds read back from src/chain.ts, fixture shapes
+# counted straight out of the PEM files the tests serve, and the rendered
+# days-remaining anchor derived from the two validity dates in the render case.
+# Counting "BEGIN CERTIFICATE" here is deliberately independent of the probe:
+# the oracle must not import the parser it is supposed to check.
+# ---------------------------------------------------------------------------
+
+CHAIN_FIXTURES: dict[str, str] = {
+    "chain.hops_leaf_and_intermediate": "test/fixtures/chain/chain.pem",
+    "chain.hops_leaf_intermediate_root": "test/fixtures/chain/fullchain.pem",
+    "chain.hops_leaf_only": "test/fixtures/chain/leaf.pem",
+}
+
+
+def derive_chain_constants() -> dict[str, int]:
+    source = Path("src/chain.ts")
+    if not source.is_file():
+        raise AssertionError("src/chain.ts not found — run this oracle from the repository root")
+    out: dict[str, int] = {}
+    for const, anchor in (
+        ("MAX_CHAIN_DEPTH", "chain.max_depth"),
+        ("EXPIRING_SOON_DAYS", "chain.expiring_soon_days"),
+    ):
+        value = read_ts_const(const, source)
+        if value is None:
+            raise AssertionError(f"could not read {const} from src/chain.ts")
+        out[anchor] = value
+    return out
+
+
+def count_pem_certificates(path: Path) -> int:
+    return path.read_text(encoding="utf-8").count("-----BEGIN CERTIFICATE-----")
+
+
+def derive_chain_fixture() -> dict[str, int]:
+    out: dict[str, int] = {}
+    for anchor, relative in CHAIN_FIXTURES.items():
+        path = Path(relative)
+        if not path.is_file():
+            raise AssertionError(f"chain fixture missing: {relative}")
+        out[anchor] = count_pem_certificates(path)
+    # Leaf-first ordering: the leaf is at index 0 by construction of the output.
+    out["chain.render_leaf_depth"] = 0
+    out["chain.render_days_remaining"] = (dt.date(2027, 1, 1) - dt.date(2026, 1, 1)).days
+    return out
+
+
+def chain_invariants() -> list[str]:
+    problems: list[str] = []
+    if ANCHORS["chain.max_depth"] < ANCHORS["chain.hops_leaf_intermediate_root"]:
+        problems.append("the walk cap is smaller than the fixture chain, so the walk would truncate it")
+    if ANCHORS["chain.hops_leaf_intermediate_root"] != ANCHORS["chain.hops_leaf_and_intermediate"] + 1:
+        problems.append("the full fixture must be exactly one certificate longer than the intermediate-only one")
+    if ANCHORS["chain.hops_leaf_only"] != 1:
+        problems.append("the leaf-only fixture must contain exactly one certificate")
+    if ANCHORS["chain.expiring_soon_days"] <= 0:
+        problems.append("the expiring-soon window must be positive, or every leaf is flagged")
+    return problems
+
+
+# ---------------------------------------------------------------------------
 # Rendering
 # ---------------------------------------------------------------------------
 
@@ -792,6 +867,10 @@ def render(checks: list[str] | None = None, total: int = 0) -> str:
             )
         lines.append(f"                dkim={facts['dkim']}")
         lines.append(f"                findings={facts['findings']}")
+    lines.append("")
+    lines.append("[tls_chain] fixture shapes counted out of the PEM files")
+    for anchor, value in derive_chain_fixture().items():
+        lines.append(f"  {anchor:<36} = {value}")
     if checks is not None:
         lines.append("")
         lines.append(f"[--check] {total} verification(s): " + ("ALL PASS" if not checks else f"{len(checks)} FAILURE(S)"))
@@ -875,6 +954,13 @@ def run_checks() -> tuple[int, list[str]]:
     expect("email/nxdomain findings", email_facts("nxdomain")["findings"], ["domain-not-found", "spf-missing", "dmarc-missing", "dkim-not-checked"])
     expect("email/no-mx accepts mail", email_facts("no-mx")["mail_accepted"], True)
     expect("email/null-mx refuses mail", email_facts("null-mx")["mail_accepted"], False)
+
+    # ---- tls_chain -------------------------------------------------------
+    for key, value in derive_chain_constants().items():
+        expect(key, value, ANCHORS[key])
+    for key, value in derive_chain_fixture().items():
+        expect(key, value, ANCHORS[key])
+    problems.extend(chain_invariants())
     return total, problems
 
 

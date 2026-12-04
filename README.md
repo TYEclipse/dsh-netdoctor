@@ -1,10 +1,10 @@
 # dsh-netdoctor 🩺
 
-Network diagnostics toolbox for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) — ten read-only probes, **zero runtime dependencies** (Node.js built-ins only).
+Network diagnostics toolbox for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) — eleven read-only probes, **zero runtime dependencies** (Node.js built-ins only).
 
 When your agent needs to answer *"why can't I reach this server?"*, *"which layer is slow?"*, *"is the port open?"*, *"when does this certificate expire?"*, *"what does the public DNS actually return?"* or *"who owns this domain and when does it expire?"* — instead of guessing or fumbling through shell commands, it can call these tools directly and read structured results.
 
-> 中文简介：dsh-netdoctor 是 DeepSeek Harness 的网络诊断工具箱插件，提供 9 个只读探针（DNS 查询、多解析器 DNS 传播对比、ICMP ping、TCP 端口探测、TLS 证书检查、HTTP(S) 端点检查与分阶段计时、traceroute 路由追踪、公网 IP 与归属地查询、WHOIS 域名注册信息查询），零运行时依赖、纯 Node 内置模块实现。适合让 Agent 直接排查"连不上服务器/端口不通/证书要过期/DNS 解析异常/域名注册与到期"等常见网络问题。
+> 中文简介：dsh-netdoctor 是 DeepSeek Harness 的网络诊断工具箱插件，提供 11 个只读探针（DNS 查询、多解析器 DNS 传播对比、邮件 DNS 检查、ICMP ping、TCP 端口探测、TLS 证书检查、TLS 证书链逐层核验、HTTP(S) 端点检查与分阶段计时、traceroute 路由追踪、公网 IP 与归属地查询、WHOIS 域名注册信息查询），零运行时依赖、纯 Node 内置模块实现。适合让 Agent 直接排查"连不上服务器/端口不通/证书要过期/证书链不完整/DNS 解析异常/域名注册与到期"等常见网络问题。
 
 ## Tools
 
@@ -16,6 +16,7 @@ When your agent needs to answer *"why can't I reach this server?"*, *"which laye
 | `ping_host` | ICMP ping with packet-loss and min/avg/max RTT summary | system `ping` |
 | `check_port` | TCP connect probe: **open / closed / filtered / unreachable** with connect time | `node:net` |
 | `check_tls` | Real TLS handshake; reports protocol, cipher, cert subject/issuer, validity window, **days to expiry**, SANs, SHA-256 fingerprint. Certificates are inspected but never trusted, so expired/self-signed certs can be diagnosed | `node:tls` |
+| `tls_chain` | Walk the certificate chain the server actually sends: every certificate (subject, issuer, validity window, days remaining, CA flag, signature algorithm, fingerprint), whether **each link is issued and signed by the next one**, whether the chain reaches a self-issued root, whether that root is in Node's bundled store, and whether the leaf covers the hostname. Findings are severity-coded (`incomplete-chain`, `issuer-mismatch`, `signature-invalid`, `leaf-expired`, `expiring-soon`, `root-not-trusted`, `hostname-mismatch`) instead of one boolean — so "browser says invalid" becomes "missing intermediate" or "untrusted root", which need different fixes | `node:tls` |
 | `check_http` | Fetch one HTTP(S) URL following redirects: status line, **redirect chain** (relative `Location` resolved per RFC 3986), **per-phase timing** (DNS / TCP connect / TLS / time to first byte / total — cumulative marks from one clock), the headers worth auditing (content-type, cache-control, HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, CORS) and how much body was read. Cookie values are counted, never echoed | `node:http` / `node:https` |
 | `trace_route` | Hop-by-hop path trace with per-hop RTTs | system `traceroute` / `tracert` |
 | `my_ip` | This machine's public IP, optionally with geo info (country/region/city/ISP/AS/timezone/coordinates) via ip-api.com's free keyless endpoint, with plain-IP fallback | HTTPS/HTTP GET |
@@ -37,7 +38,7 @@ Add the plugin to your dsh configuration:
 ```sh
 dsh plugin --profile web add github:TYEclipse/dsh-netdoctor
 # or a pinned release:
-dsh plugin --profile web add github:TYEclipse/dsh-netdoctor#v0.3.0
+dsh plugin --profile web add github:TYEclipse/dsh-netdoctor#v0.6.0
 ```
 
 The build output (`dist/`) is committed to this repository, so git-hosted
@@ -58,8 +59,28 @@ Just ask your agent — the tools appear automatically:
 - "What's our public IP and where does it geolocate to?"
 - "Who registered example.com and when does the domain registration expire?"
 - "What CAA records does github.com publish for certificate authorities?"
+- "The browser says the certificate is invalid — walk the chain and tell me whether a middle certificate is missing or the root is untrusted."
 
 Each tool returns a structured result plus a compact text summary in the conversation.
+
+`tls_chain` on a server that sends its intermediate but not its root (the normal case) ends, in the text summary, like this:
+
+```
+example.com:443 — TLS TLSv1.3 / TLS_AES_256_GCM_SHA384 — not trusted ❌
+  chain: 2 certificate(s), does not reach a root
+  [0] CN=example.com
+      issuer: CN=Example Intermediate CA
+      valid: 2026-01-01T00:00:00.000Z → 2027-01-01T00:00:00.000Z  (365 days remaining)
+      issued by next: yes, signature valid · sig sha256WithRSAEncryption
+  [1] CN=Example Intermediate CA (CA:TRUE)
+      issuer: CN=Example Root CA
+      valid: … (3650 days remaining)
+      root of the presented chain · sig sha256WithRSAEncryption
+  ❌ incomplete-chain: chain stops at depth 1 (CN=Example Intermediate CA), which is not self-issued
+  note: trust is evaluated here, not by the handshake …
+```
+
+The point of the last two lines: a verifier that only says "invalid" leaves you guessing; `incomplete-chain` plus the subject at which the walk stopped says *what to add*.
 
 ## Configuration
 

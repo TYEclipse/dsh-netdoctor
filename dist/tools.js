@@ -10,6 +10,7 @@ import { dnsLookup, renderAnswer } from "./dns.js";
 import { pingHost } from "./ping.js";
 import { checkPort } from "./port.js";
 import { checkTls } from "./tls.js";
+import { checkTlsChain } from "./chain.js";
 import { getPublicIp } from "./ip.js";
 import { traceRoute } from "./route.js";
 import { whoisLookup } from "./whois.js";
@@ -79,6 +80,35 @@ function renderTls(value) {
         `  verified chain: ${result.authorized === true ? 'yes' : 'no'}${result.authorizationError === undefined ? '' : ` — ${result.authorizationError}`}`,
         `  sha256 fingerprint: ${result.cert.fingerprint256}`,
     ];
+    return lines.join('\n');
+}
+function renderTlsChain(value) {
+    const result = value;
+    if (!result.connected) {
+        return `${result.host}:${result.port} — no TLS session established${result.detail === undefined ? '' : ` (${result.detail})`}`;
+    }
+    const verdict = result.trusted
+        ? 'trusted ✅'
+        : `not trusted ❌${result.chainComplete === false ? ' (chain incomplete)' : ''}${result.rootTrusted === false ? ' (root not in Node bundle)' : ''}${result.hostnameMatches === false ? ' (hostname mismatch)' : ''}`;
+    const lines = [
+        `${result.host}:${result.port} — TLS ${result.protocol ?? 'unknown'} / ${result.cipher ?? 'unknown cipher'} — ${verdict}`,
+        `  chain: ${result.chain.length} certificate(s), ${result.chainComplete === true ? 'ends at a self-issued root' : 'does not reach a root'}`
+            + `${result.rootTrusted === undefined ? '' : `, root ${result.rootTrusted ? 'in' : 'NOT in'} Node's bundled store`}`,
+    ];
+    for (const cert of result.chain) {
+        const link = cert.issuedByNext === undefined
+            ? 'root of the presented chain'
+            : `issued by next: ${cert.issuedByNext ? 'yes' : 'no'}, signature ${cert.signatureValid ? 'valid' : 'INVALID'}`;
+        lines.push(`  [${cert.depth}] ${cert.subject}${cert.isCA ? ' (CA:TRUE)' : ''}`);
+        lines.push(`      issuer: ${cert.issuer}`);
+        lines.push(`      valid: ${cert.validFrom} → ${cert.validTo}  (${cert.daysRemaining} days remaining${cert.expired ? ', EXPIRED' : ''})`);
+        lines.push(`      ${link} · sig ${cert.signatureAlgorithm}`);
+    }
+    for (const finding of result.findings) {
+        lines.push(`  ${finding.severity === 'error' ? '❌' : finding.severity === 'warning' ? '⚠️' : 'ℹ️'} ${finding.code}: ${finding.message}`);
+    }
+    if (result.note !== undefined)
+        lines.push(`  note: ${result.note}`);
     return lines.join('\n');
 }
 function renderHttp(value) {
@@ -401,6 +431,85 @@ export function buildNetdoctorTools(config) {
             return checkTls(args.host, args.port ?? 443, args.timeoutMs ?? config.timeoutMs);
         },
     });
+    const tls_chain = defineTool({
+        name: 'tls_chain',
+        description: 'Walk the TLS certificate chain a server actually presents and report where trust breaks: every '
+            + 'certificate (subject, issuer, validity window, days remaining, CA flag, signature algorithm, SHA-256 '
+            + 'fingerprint), whether each link is issued and signed by the next one, whether the chain reaches a '
+            + 'self-issued root, whether that root is in Node\'s bundled trust store, and whether the leaf covers the '
+            + 'requested hostname. Findings are severity-coded codes (incomplete-chain, issuer-mismatch, '
+            + 'signature-invalid, leaf-expired, expiring-soon, root-not-trusted, hostname-mismatch, non-ca-in-chain) '
+            + 'instead of a single boolean. The handshake runs with certificate verification off so broken chains can be '
+            + 'inspected; the trust verdict is computed by this probe and says which store it used. Read-only.',
+        parameters: {
+            host: { type: 'string', required: true, description: 'Hostname or IP to connect to (hostname is also used as SNI).' },
+            port: { type: 'number', description: 'TLS port (default 443).' },
+            timeoutMs: { type: 'number', description: `Handshake timeout in ms (100–60000, default ${config.timeoutMs}).` },
+        },
+        output: {
+            schema: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                    host: { type: 'string', required: true },
+                    port: { type: 'number', required: true },
+                    connected: { type: 'boolean', required: true },
+                    protocol: { type: 'string' },
+                    cipher: { type: 'string' },
+                    chain: {
+                        type: 'array',
+                        required: true,
+                        items: {
+                            type: 'object',
+                            additionalProperties: false,
+                            properties: {
+                                depth: { type: 'number', required: true },
+                                subject: { type: 'string', required: true },
+                                issuer: { type: 'string', required: true },
+                                validFrom: { type: 'string', required: true },
+                                validTo: { type: 'string', required: true },
+                                daysRemaining: { type: 'number', required: true },
+                                expired: { type: 'boolean', required: true },
+                                notYetValid: { type: 'boolean', required: true },
+                                selfIssued: { type: 'boolean', required: true },
+                                isCA: { type: 'boolean', required: true },
+                                signatureAlgorithm: { type: 'string', required: true },
+                                serialNumber: { type: 'string', required: true },
+                                fingerprint256: { type: 'string', required: true },
+                                subjectAltName: { type: 'string' },
+                                issuedByNext: { type: 'boolean' },
+                                signatureValid: { type: 'boolean' },
+                            },
+                        },
+                    },
+                    chainComplete: { type: 'boolean' },
+                    rootTrusted: { type: 'boolean' },
+                    trustStore: { type: 'string', required: true },
+                    hostnameMatches: { type: 'boolean' },
+                    trusted: { type: 'boolean', required: true },
+                    findings: {
+                        type: 'array',
+                        required: true,
+                        items: {
+                            type: 'object',
+                            additionalProperties: false,
+                            properties: {
+                                severity: { type: 'string', required: true, enum: ['error', 'warning', 'info'] },
+                                code: { type: 'string', required: true },
+                                message: { type: 'string', required: true },
+                            },
+                        },
+                    },
+                    detail: { type: 'string' },
+                    note: { type: 'string' },
+                },
+            },
+            render: (_args, value) => [{ type: 'text', text: renderTlsChain(value) }],
+        },
+        async execute(args) {
+            return checkTlsChain(args.host, args.port ?? 443, args.timeoutMs ?? config.timeoutMs);
+        },
+    });
     const check_http = defineTool({
         name: 'check_http',
         description: 'Fetch one HTTP(S) URL the way a browser would — following redirects — and report the status line, '
@@ -711,6 +820,6 @@ export function buildNetdoctorTools(config) {
             return emailDns(args.domain, options);
         },
     });
-    return { dns_lookup, dns_propagation, email_dns, ping_host, check_port, check_tls, check_http, trace_route, my_ip, whois };
+    return { dns_lookup, dns_propagation, email_dns, ping_host, check_port, check_tls, tls_chain, check_http, trace_route, my_ip, whois };
 }
 //# sourceMappingURL=tools.js.map

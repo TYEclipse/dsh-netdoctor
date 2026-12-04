@@ -1,6 +1,6 @@
 # dsh-netdoctor 🩺 网络诊断工具箱
 
-DeepSeek Harness (dsh) 插件：10 个只读网络探针，**零运行时依赖**（仅 Node.js 内置模块）。
+DeepSeek Harness (dsh) 插件：11 个只读网络探针，**零运行时依赖**（仅 Node.js 内置模块）。
 
 让 Agent 直接排查常见网络问题——"服务器连不上？端口通不通？证书何时过期？公共 DNS 返回了什么？域名是谁注册的、何时到期？"——而不必猜测或绕道 shell 命令。
 
@@ -14,6 +14,7 @@ DeepSeek Harness (dsh) 插件：10 个只读网络探针，**零运行时依赖*
 | `ping_host` | ICMP ping，报告丢包率与 min/avg/max 往返时延 | 系统 `ping` |
 | `check_port` | TCP 连接探测：**开放 / 关闭 / 被过滤 / 不可达**，含连接耗时 | `node:net` |
 | `check_tls` | 真实 TLS 握手；报告协议、加密套件、证书主体/签发者、有效期、**剩余天数**、SAN、SHA-256 指纹（只检查不信任，可诊断自签名/过期证书） | `node:tls` |
+| `tls_chain` | 逐层核验服务端**实际发送**的证书链：每张证书的主体/签发者、有效期、剩余天数、CA 标记、签名算法、指纹；**每一层是否由下一张签发并验签通过**；链是否走到自签根、该根是否在 Node 内置根库、叶子证书是否覆盖所请求主机名。问题按严重度分级返回稳定 code（`incomplete-chain`、`issuer-mismatch`、`signature-invalid`、`leaf-expired`、`expiring-soon`、`root-not-trusted`、`hostname-mismatch`），把「浏览器说证书无效」翻译成「缺中间证书」还是「根不受信」——这两种修法完全不同 | `node:tls` |
 | `check_http` | 抓取一个 HTTP(S) URL 并自动跟随跳转：状态行、**跳转链**（相对 `Location` 按 RFC 3986 解析）、**分阶段耗时**（DNS / TCP 连接 / TLS 握手 / 首字节 / 总耗时，同一时钟的累计刻度）、值得审计的响应头（content-type、cache-control、HSTS、CSP、X-Frame-Options、X-Content-Type-Options、Referrer-Policy、CORS）以及读到多少正文。Cookie 只计数、不回显取值 | `node:http` / `node:https` |
 | `trace_route` | 逐跳路由追踪，含每跳时延 | 系统 `traceroute` / `tracert` |
 | `my_ip` | 本机公网 IP，可选归属地信息（国家/地区/城市/运营商/AS/时区/坐标，ip-api.com 免费免密钥），失败自动降级为纯 IP | HTTP(S) GET |
@@ -50,8 +51,28 @@ plugins:
 - "example.com 新加的 A 记录生效了吗？在几个公共解析器上对比一下"
 - "我们的公网 IP 是多少？在哪个城市？"
 - "example.com 是谁注册的？域名注册什么时候到期？"
+- "浏览器说证书无效，帮我逐层看链断在哪里——是缺中间证书还是根不受信？"
 
 每个工具返回结构化结果 + 会话内的紧凑文本摘要。
+
+`tls_chain` 对典型的「发了中间证书但没发根」的服务端，文本摘要结尾是这样的：
+
+```
+example.com:443 — TLS TLSv1.3 / TLS_AES_256_GCM_SHA384 — not trusted ❌
+  chain: 2 certificate(s), does not reach a root
+  [0] CN=example.com
+      issuer: CN=Example Intermediate CA
+      valid: 2026-01-01T00:00:00.000Z → 2027-01-01T00:00:00.000Z  (365 days remaining)
+      issued by next: yes, signature valid · sig sha256WithRSAEncryption
+  [1] CN=Example Intermediate CA (CA:TRUE)
+      issuer: CN=Example Root CA
+      valid: … (3650 days remaining)
+      root of the presented chain · sig sha256WithRSAEncryption
+  ❌ incomplete-chain: chain stops at depth 1 (CN=Example Intermediate CA), which is not self-issued
+  note: trust is evaluated here, not by the handshake …
+```
+
+最后两行的意义：只报「无效」的校验器要人再猜；`incomplete-chain` 加断点主体直接说明**缺的是哪一层**。
 
 ## 配置
 

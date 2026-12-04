@@ -36,9 +36,9 @@ describe('resolveConfig', () => {
 describe('buildNetdoctorTools', () => {
   const tools = buildNetdoctorTools(resolveConfig({}))
 
-  it('exposes all ten probes under their canonical names', () => {
+  it('exposes all eleven probes under their canonical names', () => {
     expect(Object.keys(tools).sort()).toEqual(
-      ['check_http', 'check_port', 'check_tls', 'dns_lookup', 'dns_propagation', 'email_dns', 'my_ip', 'ping_host', 'trace_route', 'whois'].sort(),
+      ['check_http', 'check_port', 'check_tls', 'tls_chain', 'dns_lookup', 'dns_propagation', 'email_dns', 'my_ip', 'ping_host', 'trace_route', 'whois'].sort(),
     )
   })
 
@@ -58,6 +58,66 @@ describe('buildNetdoctorTools', () => {
       { host: 'x', port: 80, status: 'open', connectMs: 1.2 },
     )
     expect(block[0]).toEqual({ type: 'text', text: 'x:80 is open in 1.2 ms' })
+  })
+
+  it('renders a tls_chain result as text', () => {
+    const rendered = tools.tls_chain.output.render(
+      { host: 'example.com' },
+      {
+        host: 'example.com',
+        port: 443,
+        connected: true,
+        protocol: 'TLSv1.3',
+        cipher: 'TLS_AES_256_GCM_SHA384',
+        chain: [
+          {
+            depth: 0,
+            subject: 'CN=example.com',
+            issuer: 'CN=Example Intermediate',
+            validFrom: '2026-01-01T00:00:00.000Z',
+            validTo: '2027-01-01T00:00:00.000Z',
+            daysRemaining: 365,
+            expired: false,
+            notYetValid: false,
+            selfIssued: false,
+            isCA: false,
+            signatureAlgorithm: 'sha256WithRSAEncryption',
+            serialNumber: '01',
+            fingerprint256: 'AA:BB',
+            issuedByNext: true,
+            signatureValid: true,
+          },
+        ],
+        chainComplete: false,
+        rootTrusted: undefined,
+        trustStore: 'node-bundled',
+        hostnameMatches: true,
+        trusted: false,
+        findings: [{ severity: 'error', code: 'incomplete-chain', message: 'chain stops at depth 0' }],
+      },
+    )
+    const text = rendered[0]?.text ?? ''
+    expect(text).toContain('not trusted')
+    expect(text).toContain('does not reach a root')
+    expect(text).toContain('[0] CN=example.com')
+    expect(text).toContain('incomplete-chain: chain stops at depth 0')
+  })
+
+  it('renders a failed tls_chain result as text', () => {
+    const rendered = tools.tls_chain.output.render(
+      { host: 'x' },
+      {
+        host: 'x',
+        port: 443,
+        connected: false,
+        chain: [],
+        trustStore: 'node-bundled',
+        trusted: false,
+        findings: [],
+        detail: 'connection refused on port 443',
+      },
+    )
+    expect(rendered[0]?.text).toBe('x:443 — no TLS session established (connection refused on port 443)')
   })
 
   it('renders a ping result as text', () => {
